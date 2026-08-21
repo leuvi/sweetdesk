@@ -1,0 +1,14 @@
+{
+  "name": "sweetdesk",
+  "private": true,
+  "packageManager": "pnpm@11.22.0",
+  "scripts": {
+    "dev": "pnpm -r --parallel --filter @sweetdesk/server --filter @sweetdesk/web dev",
+    "dev:server": "pnpm --filter @sweetdesk/server dev",
+    "dev:web": "pnpm --filter @sweetdesk/web dev",
+    "agent": "cargo run -p sweetdesk-agent --"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
