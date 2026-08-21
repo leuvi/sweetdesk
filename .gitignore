@@ -19,3 +19,4 @@ data/
 *.pdb
 .workbuddy/
 *.tsbuildinfo
+todolist.md
