@@ -1,5 +1,6 @@
 const DEV_DEFAULTS = {
   jwtSecret: 'sweetdesk-dev-secret',
+  relaySecret: 'sweetdesk-dev-relay-secret',
   adminPassword: 'sweetdesk',
   enrollToken: 'dev-enroll',
 } as const
@@ -20,6 +21,9 @@ const production = isProduction()
 if (production) {
   if (!process.env.SWEETDESK_JWT_SECRET || process.env.SWEETDESK_JWT_SECRET === DEV_DEFAULTS.jwtSecret) {
     failProduction('SWEETDESK_JWT_SECRET is not set (or is the dev default).')
+  }
+  if (!process.env.SWEETDESK_RELAY_SECRET || process.env.SWEETDESK_RELAY_SECRET === DEV_DEFAULTS.relaySecret) {
+    failProduction('SWEETDESK_RELAY_SECRET is not set (or is the dev default).')
   }
   if (!process.env.SWEETDESK_ADMIN_PASSWORD || process.env.SWEETDESK_ADMIN_PASSWORD === DEV_DEFAULTS.adminPassword) {
     failProduction('SWEETDESK_ADMIN_PASSWORD is not set (or is the dev default).')
@@ -57,6 +61,7 @@ export const config = {
   port: Number(process.env.SWEETDESK_PORT ?? 8787),
   production,
   jwtSecret: process.env.SWEETDESK_JWT_SECRET ?? DEV_DEFAULTS.jwtSecret,
+  relaySecret: process.env.SWEETDESK_RELAY_SECRET ?? DEV_DEFAULTS.relaySecret,
   adminUser: process.env.SWEETDESK_ADMIN_USER ?? 'admin',
   adminPassword: process.env.SWEETDESK_ADMIN_PASSWORD ?? DEV_DEFAULTS.adminPassword,
   enrollToken: process.env.SWEETDESK_ENROLL_TOKEN ?? DEV_DEFAULTS.enrollToken,

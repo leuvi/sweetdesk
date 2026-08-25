@@ -159,7 +159,7 @@ async fn helper_loop(relay: String) -> anyhow::Result<()> {
 }
 
 async fn interactive_loop(server: String, token: String, name: Option<String>, fake: bool) -> anyhow::Result<()> {
-    let identity: Identity = identity::load_or_create(name)?;
+    let mut identity: Identity = identity::load_or_create(name)?;
     tracing::info!(
         device = %identity.device_id,
         name = %identity.name,
@@ -173,5 +173,9 @@ async fn interactive_loop(server: String, token: String, name: Option<String>, f
             Err(err) => tracing::warn!(%err, "control failed, reconnecting in 2s"),
         }
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        // reload identity: the first connect may have enrolled us and stored a device key
+        if let Ok(fresh) = identity::load_or_create(None) {
+            identity = fresh;
+        }
     }
 }

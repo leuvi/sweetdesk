@@ -5,6 +5,7 @@ import { serve } from '@hono/node-server'
 import { config } from './config.ts'
 import { app } from './http.ts'
 import { attachWebSockets } from './sockets.ts'
+import { cleanupSessions } from './store.ts'
 import { loadRegistry } from './registry.ts'
 
 const MIME: Record<string, string> = {
@@ -72,6 +73,9 @@ async function main() {
   }
 
   attachWebSockets(listening as unknown as import('node:http').Server)
+
+  // periodic cleanup of stale sessions (no browser attached / outlived relay TTL)
+  setInterval(() => cleanupSessions(), 30 * 1000).unref()
 
   console.log(`  admin: ${config.adminUser} / ${config.production ? '***' : config.adminPassword}`)
   console.log(`  enroll token: ${config.production ? '***' : config.enrollToken}`)

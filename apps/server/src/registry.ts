@@ -10,6 +10,8 @@ export type DeviceRecord = {
   os: string
   caps: string[]
   requireConsent: boolean
+  /** per-device credential issued at enrollment; empty until enrolled */
+  deviceKey: string
   lastSeen: number
 }
 
@@ -34,6 +36,7 @@ export async function loadRegistry(): Promise<void> {
         os: rec.os || 'unknown',
         caps: Array.isArray(rec.caps) && rec.caps.length > 0 ? rec.caps : ['desktop', 'clipboard'],
         requireConsent: Boolean(rec.requireConsent),
+        deviceKey: typeof rec.deviceKey === 'string' ? rec.deviceKey : '',
         lastSeen: Number(rec.lastSeen) || 0,
       })
     }
@@ -64,6 +67,7 @@ export function upsertRecord(input: {
   name: string
   os: string
   caps: string[]
+  deviceKey?: string
   lastSeen: number
 }): DeviceRecord {
   const prev = records.get(input.id)
@@ -74,6 +78,7 @@ export function upsertRecord(input: {
     os: input.os,
     caps: input.caps.length > 0 ? input.caps : (prev?.caps ?? ['desktop', 'clipboard']),
     requireConsent: prev?.requireConsent ?? false,
+    deviceKey: input.deviceKey ?? prev?.deviceKey ?? '',
     lastSeen: input.lastSeen,
   }
   records.set(input.id, next)

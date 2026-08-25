@@ -29,6 +29,7 @@ struct Incoming {
     token: Option<String>,
     need_consent: Option<bool>,
     user: Option<String>,
+    device_key: Option<String>,
     perms: Option<PermsIn>,
 }
 
@@ -59,17 +60,28 @@ pub async fn run(
     let (ws, _) = connect_async(&url).await?;
     let (mut write, mut read) = ws.split();
 
-    let hello = json!({
-        "v": 1,
-        "t": "hello",
-        "kind": "agent",
-        "tenant_id": "default",
-        "device_id": identity.device_id,
-        "name": identity.name,
-        "os": std::env::consts::OS,
-        "caps": ["desktop", "clipboard"],
-        "enroll_token": enroll_token,
-    });
+    let hello = match &identity.device_key {
+        Some(key) => json!({
+            "v": 1,
+            "t": "hello",
+            "kind": "agent",
+            "device_id": identity.device_id,
+            "device_key": key,
+            "name": identity.name,
+            "os": std::env::consts::OS,
+            "caps": ["desktop", "clipboard"],
+        }),
+        None => json!({
+            "v": 1,
+            "t": "hello",
+            "kind": "agent",
+            "device_id": identity.device_id,
+            "name": identity.name,
+            "os": std::env::consts::OS,
+            "caps": ["desktop", "clipboard"],
+            "enroll_token": enroll_token,
+        }),
+    };
     write.send(Message::Text(hello.to_string().into())).await?;
 
     let write: ControlWrite = Arc::new(Mutex::new(write));
@@ -93,7 +105,7 @@ pub async fn run(
                         handle_control(
                             &text,
                             &server,
-                            &identity.name,
+                            &identity,
                             input.clone(),
                             &mut cancel_tx,
                             write.clone(),
@@ -121,7 +133,7 @@ pub async fn run(
 async fn handle_control(
     text: &str,
     server: &str,
-    name: &str,
+    identity: &Identity,
     input: Arc<std::sync::Mutex<InputState>>,
     cancel_tx: &mut tokio::sync::watch::Sender<bool>,
     write: ControlWrite,
@@ -132,7 +144,20 @@ async fn handle_control(
         return;
     };
     match msg.t.as_str() {
-        "welcome" => info!("agent welcome"),
+        "welcome" => {
+            info!("agent welcome");
+            if let Some(key) = msg.device_key.clone() {
+                if identity.device_key.as_deref() != Some(key.as_str()) {
+                    let mut updated = identity.clone();
+                    updated.device_key = Some(key);
+                    if let Err(err) = crate::identity::save(&updated) {
+                        warn!(%err, "failed to persist device key");
+                    } else {
+                        info!("device key persisted");
+                    }
+                }
+            }
+        }
         "heartbeat" => {}
         "session.open" => {
             let (Some(relay_path), Some(token), Some(session_id)) =
@@ -154,7 +179,7 @@ async fn handle_control(
             *cancel_tx = _tx;
 
             let url = relay_url(server, &relay_path, &token);
-            let name = name.to_string();
+            let name = identity.name.clone();
             info!(%session_id, need_consent, fake, as_service, "opening desktop session");
 
             tokio::spawn(async move {

@@ -1,4 +1,5 @@
 import { Hono } from 'hono'
+import type { Context } from 'hono'
 import { cors } from 'hono/cors'
 import { logger } from 'hono/logger'
 import { DEFAULT_CHANNEL, FULL_PERMS } from '@sweetdesk/protocol'
@@ -6,6 +7,40 @@ import { buildWindowsAgent, templatePath } from './agentbin.ts'
 import { bearerFromHeader, signRelayToken, signUserToken, tryLogin, verifyUserToken } from './auth.ts'
 import { config } from './config.ts'
 import { createSession, getAgent, listDevices, sendAgent, setRequireConsent } from './store.ts'
+
+const LOGIN_MAX_ATTEMPTS = 10
+const LOGIN_WINDOW_MS = 15 * 60 * 1000
+const loginAttempts = new Map<string, { count: number; resetAt: number }>()
+
+function clientIp(c: Context): string {
+  const xff = c.req.header('x-forwarded-for')
+  if (xff) return xff.split(',')[0].trim()
+  return c.req.header('x-real-ip') ?? 'unknown'
+}
+
+function loginRateLimited(ip: string, now: number): boolean {
+  const entry = loginAttempts.get(ip)
+  if (!entry) return false
+  if (now >= entry.resetAt) {
+    loginAttempts.delete(ip)
+    return false
+  }
+  return entry.count >= LOGIN_MAX_ATTEMPTS
+}
+
+function recordLoginFailure(ip: string, now: number): void {
+  const entry = loginAttempts.get(ip)
+  if (!entry || now >= entry.resetAt) {
+    loginAttempts.set(ip, { count: 1, resetAt: now + LOGIN_WINDOW_MS })
+  } else {
+    entry.count++
+  }
+  if (loginAttempts.size > 10000) {
+    for (const [k, v] of loginAttempts) {
+      if (now >= v.resetAt) loginAttempts.delete(k)
+    }
+  }
+}
 
 export const app = new Hono()
 
@@ -22,6 +57,11 @@ app.use(
 app.get('/api/health', (c) => c.json({ ok: true, name: 'sweetdesk' }))
 
 app.post('/api/auth/login', async (c) => {
+  const ip = clientIp(c)
+  const now = Date.now()
+  if (loginRateLimited(ip, now)) {
+    return c.json({ error: 'rate_limited' }, 429)
+  }
   let body: { username?: string; password?: string }
   try {
     body = await c.req.json()
@@ -29,7 +69,11 @@ app.post('/api/auth/login', async (c) => {
     return c.json({ error: 'invalid_json' }, 400)
   }
   const user = tryLogin(body.username ?? '', body.password ?? '')
-  if (!user) return c.json({ error: 'invalid_credentials' }, 401)
+  if (!user) {
+    recordLoginFailure(ip, now)
+    return c.json({ error: 'invalid_credentials' }, 401)
+  }
+  loginAttempts.delete(ip)
   const token = await signUserToken(user)
   return c.json({ token, user })
 })
@@ -42,6 +86,9 @@ app.use('/api/*', async (c, next) => {
     c.set('user', await verifyUserToken(token))
   } catch {
     return c.json({ error: 'unauthorized' }, 401)
+  }
+  if (!c.get('user').roles.includes('admin')) {
+    return c.json({ error: 'forbidden' }, 403)
   }
   return next()
 })

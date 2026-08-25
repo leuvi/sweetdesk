@@ -7,6 +7,8 @@ use uuid::Uuid;
 pub struct Identity {
     pub device_id: String,
     pub name: String,
+    #[serde(default)]
+    pub device_key: Option<String>,
 }
 
 pub fn exe_dir() -> PathBuf {
@@ -29,10 +31,18 @@ pub fn load_or_create(name: Option<String>) -> anyhow::Result<Identity> {
     let id = Identity {
         device_id: Uuid::new_v4().to_string(),
         name: name.unwrap_or_else(default_name),
+        device_key: None,
     };
     let _ = std::fs::create_dir_all(exe_dir());
     std::fs::write(&path, serde_json::to_string_pretty(&id)?).ok();
     Ok(id)
+}
+
+pub fn save(id: &Identity) -> anyhow::Result<()> {
+    let path = identity_path();
+    let _ = std::fs::create_dir_all(exe_dir());
+    std::fs::write(&path, serde_json::to_string_pretty(id)?)?;
+    Ok(())
 }
 
 fn identity_path() -> PathBuf {

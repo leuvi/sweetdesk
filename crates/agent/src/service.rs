@@ -33,6 +33,15 @@ fn service_main(_args: Vec<OsString>) {
     }
 }
 
+async fn wait_shutdown(rx: &mpsc::Receiver<()>) {
+    loop {
+        if rx.try_recv().is_ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+}
+
 fn run_service() -> anyhow::Result<()> {
     let (shutdown_tx, shutdown_rx) = mpsc::channel();
     let status_handle = service_control_handler::register(SERVICE_NAME, move |event| match event {
@@ -61,22 +70,29 @@ fn run_service() -> anyhow::Result<()> {
 
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     rt.block_on(async move {
-        let run = crate::control::run(server, token, identity, false, true);
-        tokio::select! {
-            res = run => {
-                if let Err(err) = res {
-                    tracing::error!(%err, "control loop ended");
+        let mut identity = identity;
+        loop {
+            if shutdown_rx.try_recv().is_ok() {
+                tracing::info!("service stop requested");
+                break;
+            }
+            let run = crate::control::run(server.clone(), token.clone(), identity.clone(), false, true);
+            tokio::select! {
+                res = run => {
+                    match res {
+                        Ok(()) => tracing::warn!("control disconnected, reconnecting in 2s"),
+                        Err(err) => tracing::warn!(%err, "control failed, reconnecting in 2s"),
+                    }
+                }
+                _ = wait_shutdown(&shutdown_rx) => {
+                    tracing::info!("service stop requested");
+                    break;
                 }
             }
-            _ = async {
-                loop {
-                    if shutdown_rx.try_recv().is_ok() {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(400)).await;
-                }
-            } => {
-                tracing::info!("service stop requested");
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            // reload identity: the first connect may have enrolled us and stored a device key
+            if let Ok(fresh) = identity::load_or_create(None) {
+                identity = fresh;
             }
         }
     });

@@ -28,12 +28,15 @@ export type HelloAgent = {
   v: 1
   t: 'hello'
   kind: 'agent'
-  tenant_id: string
+  tenant_id?: string
   device_id: string
+  /** presented on reconnects after enrollment */
+  device_key?: string
   name: string
   os: string
   caps: DeviceCaps[]
-  enroll_token: string
+  /** presented on first enrollment only */
+  enroll_token?: string
 }
 
 export type WelcomeAgent = {
@@ -41,6 +44,8 @@ export type WelcomeAgent = {
   t: 'welcome'
   device_id: string
   tenant_id: string
+  /** returned on enrollment; the agent must persist it for future auth */
+  device_key?: string
 }
 
 export type Heartbeat = {

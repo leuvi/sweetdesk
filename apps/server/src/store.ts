@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { WebSocket } from 'ws'
 import { FULL_PERMS, type DeviceInfo, type Perms } from '@sweetdesk/protocol'
 import { config } from './config.ts'
-import { getRecord, listRecords, setRequireConsent as setRecordConsent, upsertRecord } from './registry.ts'
+import { getRecord, listRecords, setRequireConsent as setRecordConsent, upsertRecord, type DeviceRecord } from './registry.ts'
 
 export type AgentConn = {
   ws: WebSocket
@@ -64,11 +64,25 @@ export function publicDevice(device: DeviceInfo): DeviceInfo {
   return { ...device }
 }
 
+// Registry record -> public device info, never leaking the device key.
+function recordToDevice(rec: DeviceRecord): DeviceInfo {
+  return {
+    id: rec.id,
+    tenantId: rec.tenantId,
+    name: rec.name,
+    caps: rec.caps as DeviceInfo['caps'],
+    online: false,
+    lastSeen: rec.lastSeen,
+    requireConsent: rec.requireConsent,
+    os: rec.os,
+  }
+}
+
 export function listDevices(tenantId: string): DeviceInfo[] {
   const out = new Map<string, DeviceInfo>()
   // offline devices from the persisted registry, so they stay visible and configurable
   for (const rec of listRecords(tenantId)) {
-    out.set(rec.id, { ...rec, caps: rec.caps as DeviceInfo['caps'], online: false })
+    out.set(rec.id, recordToDevice(rec))
   }
   for (const { device } of agents.values()) {
     if (device.tenantId === tenantId) out.set(device.id, publicDevice(device))
@@ -89,7 +103,7 @@ export function setRequireConsent(deviceId: string, tenantId: string, value: boo
     broadcastToTenant(tenantId, { v: 1, t: 'device.updated', device: publicDevice(conn.device) })
     return publicDevice(conn.device)
   }
-  const offline: DeviceInfo = { ...rec, caps: rec.caps as DeviceInfo['caps'], online: false }
+  const offline: DeviceInfo = recordToDevice(rec)
   broadcastToTenant(tenantId, { v: 1, t: 'device.updated', device: offline })
   return offline
 }
@@ -244,6 +258,25 @@ export function closeSession(id: string, reason: string): void {
 function closeDeviceSessions(deviceId: string, reason: string): void {
   for (const session of [...sessions.values()]) {
     if (session.deviceId === deviceId) closeSession(session.id, reason)
+  }
+}
+
+const SESSION_WAIT_BROWSER_MS = 60 * 1000
+
+// Close sessions that never got a browser on the relay (agent is streaming
+// into the void) or have outlived their relay-token TTL.
+export function cleanupSessions(): void {
+  const now = Date.now()
+  const maxAgeMs = config.sessionTtlSec * 1000
+  for (const [id, session] of [...sessions]) {
+    const browser = session.channels.get('desktop')?.browser
+    if (!browser && now - session.createdAt > SESSION_WAIT_BROWSER_MS) {
+      closeSession(id, 'timeout')
+      continue
+    }
+    if (now - session.createdAt > maxAgeMs) {
+      closeSession(id, 'expired')
+    }
   }
 }
 

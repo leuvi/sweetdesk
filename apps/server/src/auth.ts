@@ -1,7 +1,8 @@
 import { SignJWT, jwtVerify } from 'jose'
 import { ADMIN_USER_ID, config } from './config.ts'
 
-const secret = new TextEncoder().encode(config.jwtSecret)
+const userSecret = new TextEncoder().encode(config.jwtSecret)
+const relaySecret = new TextEncoder().encode(config.relaySecret)
 
 export type AuthUser = {
   id: string
@@ -18,13 +19,14 @@ export async function signUserToken(user: AuthUser): Promise<string> {
   })
     .setProtectedHeader({ alg: 'HS256' })
     .setSubject(user.id)
+    .setAudience('user')
     .setIssuedAt()
     .setExpirationTime(`${config.tokenTtlSec}s`)
-    .sign(secret)
+    .sign(userSecret)
 }
 
 export async function verifyUserToken(token: string): Promise<AuthUser> {
-  const { payload } = await jwtVerify(token, secret)
+  const { payload } = await jwtVerify(token, userSecret, { audience: 'user' })
   return {
     id: String(payload.sub ?? ''),
     name: String(payload.name ?? ''),
@@ -67,13 +69,14 @@ export async function signRelayToken(claims: RelayClaims): Promise<string> {
   })
     .setProtectedHeader({ alg: 'HS256' })
     .setSubject(claims.sid)
+    .setAudience('relay')
     .setIssuedAt()
     .setExpirationTime(`${config.sessionTtlSec}s`)
-    .sign(secret)
+    .sign(relaySecret)
 }
 
 export async function verifyRelayToken(token: string): Promise<RelayClaims> {
-  const { payload } = await jwtVerify(token, secret)
+  const { payload } = await jwtVerify(token, relaySecret, { audience: 'relay' })
   const perms = (payload.perms ?? {}) as RelayClaims['perms']
   return {
     sid: String(payload.sub ?? ''),

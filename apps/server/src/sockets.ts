@@ -1,8 +1,10 @@
+import { randomBytes } from 'node:crypto'
 import type { IncomingMessage, Server } from 'node:http'
 import { WebSocket, WebSocketServer } from 'ws'
 import type { DeviceCaps, DeviceInfo } from '@sweetdesk/protocol'
 import { config } from './config.ts'
 import { verifyRelayToken, verifyUserToken } from './auth.ts'
+import { getRecord, upsertRecord } from './registry.ts'
 import {
   addUser,
   attachChannel,
@@ -59,6 +61,7 @@ type AgentIncoming = {
   kind?: string
   enroll_token?: string
   device_id?: string
+  device_key?: string
   tenant_id?: string
   name?: string
   os?: string
@@ -87,25 +90,80 @@ async function handleAgent(ws: WebSocket): Promise<void> {
       return
     }
     if (msg.t !== 'hello' || msg.kind !== 'agent') return
-    if (msg.enroll_token !== config.enrollToken) {
-      sendJson(ws, { v: 1, t: 'error', message: 'bad enroll token' })
+    const deviceId = msg.device_id ?? ''
+    if (!deviceId) {
+      sendJson(ws, { v: 1, t: 'error', message: 'missing device_id' })
       ws.close(4403, 'forbidden')
       return
     }
     const caps: DeviceCaps[] = Array.isArray(msg.caps) ? (msg.caps as DeviceCaps[]) : ['desktop']
-    const device: DeviceInfo = {
-      id: msg.device_id ?? '',
-      tenantId: msg.tenant_id || config.tenantId,
-      name: msg.name || 'unnamed',
-      caps,
-      online: true,
-      lastSeen: Date.now(),
-      requireConsent: false,
-      os: msg.os || 'unknown',
+
+    // Reconnect with per-device credential (normal path after enrollment).
+    if (msg.device_key) {
+      const rec = getRecord(deviceId)
+      if (!rec || !rec.deviceKey || rec.deviceKey !== msg.device_key) {
+        sendJson(ws, { v: 1, t: 'error', message: 'bad device credentials' })
+        ws.close(4403, 'forbidden')
+        return
+      }
+      const device: DeviceInfo = {
+        id: deviceId,
+        tenantId: rec.tenantId,
+        name: msg.name || rec.name || 'unnamed',
+        caps,
+        online: true,
+        lastSeen: Date.now(),
+        requireConsent: rec.requireConsent,
+        os: msg.os || rec.os || 'unknown',
+      }
+      registered = upsertAgent(ws, device)
+      sendJson(ws, { v: 1, t: 'welcome', device_id: registered.id, tenant_id: registered.tenantId })
+      broadcastToTenant(registered.tenantId, { v: 1, t: 'device.updated', device: publicDevice(registered) })
+      return
     }
-    registered = upsertAgent(ws, device)
-    sendJson(ws, { v: 1, t: 'welcome', device_id: registered.id, tenant_id: registered.tenantId })
-    broadcastToTenant(registered.tenantId, { v: 1, t: 'device.updated', device: publicDevice(registered) })
+
+    // First enrollment with the enroll token.
+    if (msg.enroll_token === config.enrollToken) {
+      const existing = getRecord(deviceId)
+      if (existing && existing.deviceKey) {
+        sendJson(ws, { v: 1, t: 'error', message: 'device already enrolled' })
+        ws.close(4403, 'forbidden')
+        return
+      }
+      const deviceKey = randomBytes(32).toString('hex')
+      upsertRecord({
+        id: deviceId,
+        tenantId: config.tenantId,
+        name: msg.name || 'unnamed',
+        os: msg.os || 'unknown',
+        caps,
+        deviceKey,
+        lastSeen: Date.now(),
+      })
+      const device: DeviceInfo = {
+        id: deviceId,
+        tenantId: config.tenantId,
+        name: msg.name || 'unnamed',
+        caps,
+        online: true,
+        lastSeen: Date.now(),
+        requireConsent: false,
+        os: msg.os || 'unknown',
+      }
+      registered = upsertAgent(ws, device)
+      sendJson(ws, {
+        v: 1,
+        t: 'welcome',
+        device_id: registered.id,
+        tenant_id: registered.tenantId,
+        device_key: deviceKey,
+      })
+      broadcastToTenant(registered.tenantId, { v: 1, t: 'device.updated', device: publicDevice(registered) })
+      return
+    }
+
+    sendJson(ws, { v: 1, t: 'error', message: 'bad enroll token' })
+    ws.close(4403, 'forbidden')
   })
   ws.on('close', () => {
     const gone = removeAgent(ws)
