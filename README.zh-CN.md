@@ -24,43 +24,35 @@
 
 ## 架构
 
-三个进程。浏览器和 Agent 都**主动连**服务端（Agent 出站，不需要入站端口）。通道分两层：**控制面**（登记、开会话、设备推送）和**数据面**（画面 / 键鼠 / 剪贴板）。数据面在服务端是**不透明 pipe**，不解包、不转码，为以后换 WebRTC P2P 留了口子。
+三个逻辑组件。浏览器和 Agent 都**主动连接**服务端（Agent 不需要入站端口）。通道分两层：**控制面**（登记、会话、设备推送）和**数据面**（画面 / 键鼠 / 剪贴板）。服务端完成 relay 会话鉴权后，只转发数据面消息，不解析或转码二进制帧。交互模式下，Agent 在当前进程内运行会话 worker；服务模式下，SYSTEM 控制进程会在活动用户桌面或登录桌面启动 helper 来运行这个 worker。
 
 ```mermaid
 flowchart LR
-    subgraph Web["浏览器 Viewer（apps/web · React + AntD）"]
+    subgraph Web["浏览器（apps/web · React + AntD）"]
         Viewer["登录 / 设备列表 / Canvas 查看器"]
     end
 
     subgraph Server["服务端（apps/server · Hono + ws）"]
         Http["HTTP API"]
-        Static["静态托管 dist"]
-        WsUser["WS /user（控制面）"]
-        WsAgent["WS /agent（控制面）"]
-        Relay["WS /relay/:id（数据面 pipe）"]
+        Static["静态 Web 资源"]
+        WsUser["WS /user · 设备控制"]
+        WsAgent["WS /agent · Agent 控制"]
+        Relay["WS /relay/:id · 透明数据转发"]
     end
 
-    subgraph Agent["Agent（crates/agent · Rust）"]
-        Ctrl["控制面 client"]
-        Data["数据面 client"]
-        Svc["SYSTEM 服务（session 0）"]
-        Helper["会话 helper（用户会话）"]
-        Cap["DXGI/GDI 采集 · 注入 · 剪贴板"]
+    subgraph Agent["Windows Agent（crates/agent · Rust）"]
+        Ctrl["控制 client<br/>交互进程或 SYSTEM 服务"]
+        Session["会话 worker<br/>relay + 采集 + 输入 + 剪贴板"]
     end
 
+    Static -->|"生产环境 HTML / JS / CSS"| Viewer
     Viewer -->|"HTTP /api"| Http
-    Viewer -->|"控制面"| WsUser
-    Viewer -->|"数据面 role=browser"| Relay
-
-    Ctrl -->|"出站 · 控制面"| WsAgent
-    Data -->|"出站 · 数据面 role=agent"| Relay
-
-    Http -.->|"session.open 下发"| WsAgent
-    WsAgent -->|"收 session.open"| Ctrl
-
-    Svc -->|"spawn helper"| Helper
-    Helper --> Cap
-    Data --> Cap
+    Viewer <-->|"设备推送 / 心跳"| WsUser
+    Ctrl <-->|"出站控制 WS<br/>登记 / session.open / 心跳"| WsAgent
+    Http -.->|"创建会话 / sendAgent"| WsAgent
+    Ctrl -->|"交互：进程内运行<br/>服务：启动 helper"| Session
+    Viewer <-->|"role=browser<br/>画面 / 输入 / 剪贴板"| Relay
+    Session <-->|"出站 WS role=agent<br/>画面 / 输入 / 剪贴板"| Relay
 ```
 
 ## 技术栈

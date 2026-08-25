@@ -24,43 +24,35 @@ Log in from a browser, download the Windows agent, and control a remote PC in re
 
 ## Architecture
 
-Three processes. Both the browser and the agent **connect outbound** to the server (the agent needs no inbound port). Traffic splits into a **control plane** (enroll, sessions, device push) and a **data plane** (screen / input / clipboard). The data plane is an **opaque pipe** on the server — it never parses or transcodes frames, which keeps the door open for a future WebRTC P2P transport.
+Three logical components. Both the browser and the agent **initiate connections** to the server (the agent needs no inbound port). Traffic splits into a **control plane** (enrollment, sessions, device push) and a **data plane** (screen / input / clipboard). After authenticating the relay session, the server forwards data-plane messages without parsing or transcoding the binary frames. In interactive mode the Agent runs the session worker in-process; in service mode the SYSTEM control process spawns that worker as a helper on the active user or logon desktop.
 
 ```mermaid
 flowchart LR
-    subgraph Web["Browser viewer (apps/web · React + AntD)"]
+    subgraph Web["Browser (apps/web · React + AntD)"]
         Viewer["Login / devices / canvas"]
     end
 
     subgraph Server["Server (apps/server · Hono + ws)"]
         Http["HTTP API"]
-        Static["Serves dist"]
-        WsUser["WS /user (control)"]
-        WsAgent["WS /agent (control)"]
-        Relay["WS /relay/:id (data pipe)"]
+        Static["Static web assets"]
+        WsUser["WS /user · device control"]
+        WsAgent["WS /agent · agent control"]
+        Relay["WS /relay/:id · opaque data pipe"]
     end
 
-    subgraph Agent["Agent (crates/agent · Rust)"]
-        Ctrl["Control client"]
-        Data["Data client"]
-        Svc["SYSTEM service (session 0)"]
-        Helper["Session helper (user session)"]
-        Cap["DXGI/GDI capture · input · clipboard"]
+    subgraph Agent["Windows Agent (crates/agent · Rust)"]
+        Ctrl["Control client<br/>interactive process or SYSTEM service"]
+        Session["Session worker<br/>relay + capture + input + clipboard"]
     end
 
+    Static -->|"production HTML / JS / CSS"| Viewer
     Viewer -->|"HTTP /api"| Http
-    Viewer -->|"control"| WsUser
-    Viewer -->|"data role=browser"| Relay
-
-    Ctrl -->|"outbound · control"| WsAgent
-    Data -->|"outbound · data role=agent"| Relay
-
-    Http -.->|"session.open"| WsAgent
-    WsAgent -->|"receives session.open"| Ctrl
-
-    Svc -->|"spawns helper"| Helper
-    Helper --> Cap
-    Data --> Cap
+    Viewer <-->|"device updates / heartbeat"| WsUser
+    Ctrl <-->|"outbound control WS<br/>enrollment / session.open / heartbeat"| WsAgent
+    Http -.->|"create session / sendAgent"| WsAgent
+    Ctrl -->|"interactive: in-process<br/>service: spawn helper"| Session
+    Viewer <-->|"role=browser<br/>screen / input / clipboard"| Relay
+    Session <-->|"outbound WS role=agent<br/>screen / input / clipboard"| Relay
 ```
 
 ## Tech stack
