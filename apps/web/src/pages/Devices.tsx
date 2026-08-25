@@ -118,7 +118,13 @@ export function DevicesPage() {
                   />
                 </label>
               </Tooltip>
-              <Button type="primary" disabled={!d.online} onClick={() => nav(`/desktop/${d.id}`)}>
+              <Button
+                type="primary"
+                disabled={!d.online}
+                href={`/desktop/${d.id}`}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
                 {t('connect')}
               </Button>
             </div>

@@ -7,7 +7,7 @@ export type AuthState = {
 
 export function loadAuth(): AuthState | null {
   try {
-    const raw = sessionStorage.getItem(KEY)
+    const raw = localStorage.getItem(KEY)
     if (!raw) return null
     return JSON.parse(raw) as AuthState
   } catch {
@@ -16,9 +16,9 @@ export function loadAuth(): AuthState | null {
 }
 
 export function saveAuth(state: AuthState): void {
-  sessionStorage.setItem(KEY, JSON.stringify(state))
+  localStorage.setItem(KEY, JSON.stringify(state))
 }
 
 export function clearAuth(): void {
-  sessionStorage.removeItem(KEY)
+  localStorage.removeItem(KEY)
 }
