@@ -97,7 +97,7 @@ cargo run -p sweetdesk-agent -- --server ws://127.0.0.1:8787 --token dev-enroll
 
 ## 下载 / 安装 Agent
 
-登录网页后，设备页右上角 **Download Windows Agent**（中文：下载 Windows Agent）。下到的 `sweetdesk-agent.exe` 已写入服务器地址和登记令牌。
+登录网页后，设备页右上角 **Download Windows Agent**（中文：下载 Windows Agent）。下到的 `sweetdesk-agent.exe` 已写入服务器地址和一次性登记票据。票据默认 30 分钟有效（可用 `SWEETDESK_ENROLL_TICKET_TTL` 调整）；过期后重新下载即可。
 
 发布前在仓库编一次安装包本体：
 
@@ -152,7 +152,7 @@ scripts/uninstall-agent.bat
 | Web | `http://127.0.0.1:5173` |
 | Server | `http://127.0.0.1:8787` |
 | Agent 连接 | `ws://127.0.0.1:8787` |
-| 登记令牌 | `dev-enroll` |
+| 开发登记令牌 | `dev-enroll` |
 | 租户 | `default` |
 
 调试链路可给 Agent 加 `--fake`，推测试图案而不是真桌面。
@@ -171,8 +171,8 @@ cargo build -p sweetdesk-agent --release
 # 3. 用生产配置启动（缺默认口令会拒绝启动）
 SWEETDESK_ENV=production \
 SWEETDESK_JWT_SECRET=<随机长字符串> \
+SWEETDESK_RELAY_SECRET=<另一个随机长字符串> \
 SWEETDESK_ADMIN_PASSWORD=<强口令> \
-SWEETDESK_ENROLL_TOKEN=<登记令牌> \
 SWEETDESK_PUBLIC_URL=https://你的域名 \
 SWEETDESK_DATA_DIR=/var/lib/sweetdesk \
   pnpm --filter @sweetdesk/server start
@@ -187,10 +187,16 @@ SWEETDESK_DATA_DIR=/var/lib/sweetdesk \
 `SWEETDESK_ENV=production` 时，以下三项只要还是开发默认值（或缺失）就会拒绝启动：
 
 - `SWEETDESK_JWT_SECRET`
+- `SWEETDESK_RELAY_SECRET`
 - `SWEETDESK_ADMIN_PASSWORD`
-- `SWEETDESK_ENROLL_TOKEN`
 
-其余可选：`SWEETDESK_PORT`、`SWEETDESK_TENANT`、`SWEETDESK_CONSENT_TIMEOUT`（秒，默认 30）、`SWEETDESK_WEB_ORIGIN`（逗号分隔的 CORS 白名单）、`SWEETDESK_WEB_DIST`（默认 `apps/web/dist`）、`SWEETDESK_AGENT_EXE`、`SWEETDESK_AGENT_URL`。
+其余可选：`SWEETDESK_PORT`、`SWEETDESK_TENANT`、`SWEETDESK_CONSENT_TIMEOUT`（秒，默认 30）、`SWEETDESK_ENROLL_TICKET_TTL`（秒，默认 1800）、`SWEETDESK_WEB_ORIGIN`（逗号分隔的 CORS 白名单）、`SWEETDESK_WEB_DIST`（默认 `apps/web/dist`）、`SWEETDESK_AGENT_EXE`、`SWEETDESK_AGENT_URL`。
+
+只有服务端位于可信反向代理之后，且代理会删除或覆盖客户端传入的 `X-Real-IP` 和 `X-Forwarded-For` 请求头时，才设置 `SWEETDESK_TRUST_PROXY=true`。否则登录限流始终使用直连 socket 地址。
+
+### 升级旧版 Agent
+
+引入设备独立凭证之前构建的 Agent 不会保存设备密钥。仅在迁移期间设置 `SWEETDESK_ALLOW_LEGACY_ENROLL=true`，并将 `SWEETDESK_ENROLL_TOKEN` 设为原来的非默认令牌。旧令牌只能让已有且尚未确认凭证的设备重连，不能登记新设备。逐台替换为网页新下载的 Agent 后，关闭兼容开关并删除旧令牌。
 
 ## 仓库结构
 

@@ -32,6 +32,8 @@ export type HelloAgent = {
   device_id: string
   /** presented on reconnects after enrollment */
   device_key?: string
+  /** advertises support for persisting per-device credentials */
+  supports_device_key?: boolean
   name: string
   os: string
   caps: DeviceCaps[]

@@ -95,8 +95,10 @@ export function getAgent(deviceId: string): AgentConn | undefined {
 }
 
 export function setRequireConsent(deviceId: string, tenantId: string, value: boolean): DeviceInfo | null {
+  const existing = getRecord(deviceId)
+  if (!existing || existing.tenantId !== tenantId) return null
   const rec = setRecordConsent(deviceId, value)
-  if (!rec || rec.tenantId !== tenantId) return null
+  if (!rec) return null
   const conn = agents.get(deviceId)
   if (conn && conn.device.tenantId === tenantId) {
     conn.device = { ...conn.device, requireConsent: value }

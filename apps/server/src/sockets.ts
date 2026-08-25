@@ -4,12 +4,20 @@ import { WebSocket, WebSocketServer } from 'ws'
 import type { DeviceCaps, DeviceInfo } from '@sweetdesk/protocol'
 import { config } from './config.ts'
 import { verifyRelayToken, verifyUserToken } from './auth.ts'
-import { getRecord, upsertRecord } from './registry.ts'
+import { consumeEnrollmentTicket } from './enrollment.ts'
+import {
+  authenticateDevice,
+  confirmDeviceCredential,
+  getRecord,
+  upsertRecordDurable,
+  type DeviceRecord,
+} from './registry.ts'
 import {
   addUser,
   attachChannel,
   broadcastToTenant,
   detachChannel,
+  getSession,
   listDevices,
   publicDevice,
   rejectReason,
@@ -62,6 +70,7 @@ type AgentIncoming = {
   enroll_token?: string
   device_id?: string
   device_key?: string
+  supports_device_key?: boolean
   tenant_id?: string
   name?: string
   os?: string
@@ -72,98 +81,165 @@ type AgentIncoming = {
 
 async function handleAgent(ws: WebSocket): Promise<void> {
   let registered: DeviceInfo | null = null
-  ws.on('message', (raw) => {
+  let registering = false
+
+  const fail = (message: string): void => {
+    sendJson(ws, { v: 1, t: 'error', message })
+    ws.close(4403, 'forbidden')
+  }
+
+  const connectRecord = (msg: AgentIncoming, rec: DeviceRecord, issuedKey?: string): void => {
+    if (ws.readyState !== OPEN) return
+    const caps: DeviceCaps[] = Array.isArray(msg.caps) ? (msg.caps as DeviceCaps[]) : ['desktop']
+    const device: DeviceInfo = {
+      id: rec.id,
+      tenantId: rec.tenantId,
+      name: msg.name || rec.name || 'unnamed',
+      caps,
+      online: true,
+      lastSeen: Date.now(),
+      requireConsent: rec.requireConsent,
+      os: msg.os || rec.os || 'unknown',
+    }
+    registered = upsertAgent(ws, device)
+    sendJson(ws, {
+      v: 1,
+      t: 'welcome',
+      device_id: registered.id,
+      tenant_id: registered.tenantId,
+      ...(issuedKey ? { device_key: issuedKey } : {}),
+    })
+    broadcastToTenant(registered.tenantId, { v: 1, t: 'device.updated', device: publicDevice(registered) })
+  }
+
+  const enroll = async (msg: AgentIncoming, tenantId: string): Promise<void> => {
+    const deviceId = msg.device_id ?? ''
+    const existing = getRecord(deviceId)
+    if (existing && (existing.credentialConfirmed || existing.tenantId !== tenantId)) {
+      fail('device already enrolled')
+      return
+    }
+    const caps: DeviceCaps[] = Array.isArray(msg.caps) ? (msg.caps as DeviceCaps[]) : ['desktop']
+    const deviceKey = randomBytes(32).toString('hex')
+    let rec: DeviceRecord
+    try {
+      rec = await upsertRecordDurable({
+        id: deviceId,
+        tenantId,
+        name: msg.name || existing?.name || 'unnamed',
+        os: msg.os || existing?.os || 'unknown',
+        caps,
+        deviceKey,
+        credentialConfirmed: false,
+        lastSeen: Date.now(),
+      })
+    } catch (err) {
+      console.warn('[sweetdesk] failed to persist issued device credential:', err)
+      sendJson(ws, { v: 1, t: 'error', message: 'credential persistence failed' })
+      ws.close(1011, 'persistence-failed')
+      return
+    }
+    connectRecord(msg, rec, deviceKey)
+  }
+
+  const onMessage = async (raw: WebSocket.RawData): Promise<void> => {
     let msg: AgentIncoming
     try {
       msg = JSON.parse(String(raw)) as AgentIncoming
     } catch {
-      sendJson(ws, { v: 1, t: 'error', message: 'invalid json' })
+      fail('invalid json')
       return
     }
     if (msg.t === 'heartbeat') {
-      sendJson(ws, { v: 1, t: 'heartbeat' })
+      if (registered) sendJson(ws, { v: 1, t: 'heartbeat' })
+      else fail('agent not authenticated')
+      return
+    }
+    if (msg.t === 'credential.ack') {
+      if (!registered || !msg.device_key || !confirmDeviceCredential(registered.id, msg.device_key)) {
+        fail('bad device credentials')
+      }
       return
     }
     if (msg.t === 'session.reject') {
+      if (!registered) {
+        fail('agent not authenticated')
+        return
+      }
+      const sessionId = msg.session_id ?? ''
+      const session = getSession(sessionId)
+      if (!session || session.deviceId !== registered.id) {
+        sendJson(ws, { v: 1, t: 'error', message: 'unknown session' })
+        return
+      }
       const reason = msg.reason === 'timeout' ? 'timeout' : 'declined'
-      rejectSession(msg.session_id ?? '', reason)
+      rejectSession(sessionId, reason)
       return
     }
-    if (msg.t !== 'hello' || msg.kind !== 'agent') return
+    if (msg.t !== 'hello' || msg.kind !== 'agent') {
+      if (!registered) fail('agent not authenticated')
+      return
+    }
+    if (registered || registering) {
+      fail('duplicate hello')
+      return
+    }
+    registering = true
     const deviceId = msg.device_id ?? ''
     if (!deviceId) {
-      sendJson(ws, { v: 1, t: 'error', message: 'missing device_id' })
-      ws.close(4403, 'forbidden')
+      fail('missing device_id')
       return
     }
-    const caps: DeviceCaps[] = Array.isArray(msg.caps) ? (msg.caps as DeviceCaps[]) : ['desktop']
 
     // Reconnect with per-device credential (normal path after enrollment).
     if (msg.device_key) {
-      const rec = getRecord(deviceId)
-      if (!rec || !rec.deviceKey || rec.deviceKey !== msg.device_key) {
-        sendJson(ws, { v: 1, t: 'error', message: 'bad device credentials' })
-        ws.close(4403, 'forbidden')
+      const rec = authenticateDevice(deviceId, msg.device_key)
+      if (!rec) {
+        fail('bad device credentials')
         return
       }
-      const device: DeviceInfo = {
-        id: deviceId,
-        tenantId: rec.tenantId,
-        name: msg.name || rec.name || 'unnamed',
-        caps,
-        online: true,
-        lastSeen: Date.now(),
-        requireConsent: rec.requireConsent,
-        os: msg.os || rec.os || 'unknown',
-      }
-      registered = upsertAgent(ws, device)
-      sendJson(ws, { v: 1, t: 'welcome', device_id: registered.id, tenant_id: registered.tenantId })
-      broadcastToTenant(registered.tenantId, { v: 1, t: 'device.updated', device: publicDevice(registered) })
+      connectRecord(msg, rec)
       return
     }
 
-    // First enrollment with the enroll token.
-    if (msg.enroll_token === config.enrollToken) {
-      const existing = getRecord(deviceId)
-      if (existing && existing.deviceKey) {
-        sendJson(ws, { v: 1, t: 'error', message: 'device already enrolled' })
-        ws.close(4403, 'forbidden')
-        return
-      }
-      const deviceKey = randomBytes(32).toString('hex')
-      upsertRecord({
-        id: deviceId,
-        tenantId: config.tenantId,
-        name: msg.name || 'unnamed',
-        os: msg.os || 'unknown',
-        caps,
-        deviceKey,
-        lastSeen: Date.now(),
-      })
-      const device: DeviceInfo = {
-        id: deviceId,
-        tenantId: config.tenantId,
-        name: msg.name || 'unnamed',
-        caps,
-        online: true,
-        lastSeen: Date.now(),
-        requireConsent: false,
-        os: msg.os || 'unknown',
-      }
-      registered = upsertAgent(ws, device)
-      sendJson(ws, {
-        v: 1,
-        t: 'welcome',
-        device_id: registered.id,
-        tenant_id: registered.tenantId,
-        device_key: deviceKey,
-      })
-      broadcastToTenant(registered.tenantId, { v: 1, t: 'device.updated', device: publicDevice(registered) })
+    const existing = getRecord(deviceId)
+    const legacyToken = msg.enroll_token === config.enrollToken
+    const legacyReconnect =
+      config.allowLegacyEnroll &&
+      legacyToken &&
+      msg.supports_device_key !== true &&
+      existing &&
+      !existing.credentialConfirmed
+    if (legacyReconnect) {
+      connectRecord(msg, existing)
       return
     }
 
-    sendJson(ws, { v: 1, t: 'error', message: 'bad enroll token' })
-    ws.close(4403, 'forbidden')
+    if (msg.supports_device_key !== true) {
+      fail('agent upgrade required')
+      return
+    }
+
+    const ticket = consumeEnrollmentTicket(msg.enroll_token ?? '')
+    if (ticket) {
+      await enroll(msg, ticket.tenantId)
+      return
+    }
+
+    // The reusable token is a development convenience only.
+    if (!config.production && legacyToken) {
+      await enroll(msg, config.tenantId)
+      return
+    }
+
+    fail('bad enrollment ticket')
+  }
+
+  ws.on('message', (raw) => {
+    void onMessage(raw).catch((err) => {
+      console.warn('[sweetdesk] agent message failed:', err)
+      if (ws.readyState === OPEN) ws.close(1011, 'internal-error')
+    })
   })
   ws.on('close', () => {
     const gone = removeAgent(ws)

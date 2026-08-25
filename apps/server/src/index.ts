@@ -78,7 +78,11 @@ async function main() {
   setInterval(() => cleanupSessions(), 30 * 1000).unref()
 
   console.log(`  admin: ${config.adminUser} / ${config.production ? '***' : config.adminPassword}`)
-  console.log(`  enroll token: ${config.production ? '***' : config.enrollToken}`)
+  if (config.production) {
+    console.log(`  legacy agent migration: ${config.allowLegacyEnroll ? 'enabled' : 'disabled'}`)
+  } else {
+    console.log(`  development enroll token: ${config.enrollToken}`)
+  }
 }
 
 main().catch((err) => {

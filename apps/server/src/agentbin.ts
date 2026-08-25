@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,8 +12,11 @@ export function templatePath(): string | null {
   const root = path.resolve(here, '../../..')
   const release = path.join(root, 'target/release/sweetdesk-agent.exe')
   const debug = path.join(root, 'target/debug/sweetdesk-agent.exe')
-  if (existsSync(release)) return release
-  if (existsSync(debug)) return debug
+  const available = [release, debug].filter(existsSync)
+  if (config.production) return available.find((file) => file === release) ?? available[0] ?? null
+  if (available.length > 0) {
+    return available.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0]
+  }
   return null
 }
 
@@ -34,11 +37,11 @@ export function patchAgent(template: Buffer, server: string, token: string): Buf
   return Buffer.concat([base, json, len, MAGIC])
 }
 
-export async function buildWindowsAgent(): Promise<Buffer> {
+export async function buildWindowsAgent(enrollmentTicket: string): Promise<Buffer> {
   const file = templatePath()
   if (!file) {
     throw Object.assign(new Error('agent_binary_missing'), { code: 'agent_binary_missing' })
   }
   const template = await readFile(file)
-  return patchAgent(template, config.agentUrl, config.enrollToken)
+  return patchAgent(template, config.agentUrl, enrollmentTicket)
 }

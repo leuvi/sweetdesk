@@ -5,6 +5,17 @@ const DEV_DEFAULTS = {
   enrollToken: 'dev-enroll',
 } as const
 
+function envBool(name: string, fallback: boolean): boolean {
+  const value = process.env[name]
+  if (value === undefined) return fallback
+  return value.toLowerCase() === 'true' || value === '1'
+}
+
+function envPositiveNumber(name: string, fallback: number): number {
+  const value = Number(process.env[name] ?? fallback)
+  return Number.isFinite(value) && value > 0 ? value : fallback
+}
+
 function isProduction(): boolean {
   const env = (process.env.SWEETDESK_ENV ?? process.env.NODE_ENV ?? '').toLowerCase()
   return env === 'production' || env === 'prod'
@@ -17,6 +28,7 @@ function failProduction(msg: string): never {
 }
 
 const production = isProduction()
+const allowLegacyEnroll = envBool('SWEETDESK_ALLOW_LEGACY_ENROLL', false)
 
 if (production) {
   if (!process.env.SWEETDESK_JWT_SECRET || process.env.SWEETDESK_JWT_SECRET === DEV_DEFAULTS.jwtSecret) {
@@ -28,8 +40,11 @@ if (production) {
   if (!process.env.SWEETDESK_ADMIN_PASSWORD || process.env.SWEETDESK_ADMIN_PASSWORD === DEV_DEFAULTS.adminPassword) {
     failProduction('SWEETDESK_ADMIN_PASSWORD is not set (or is the dev default).')
   }
-  if (!process.env.SWEETDESK_ENROLL_TOKEN || process.env.SWEETDESK_ENROLL_TOKEN === DEV_DEFAULTS.enrollToken) {
-    failProduction('SWEETDESK_ENROLL_TOKEN is not set (or is the dev default).')
+  if (
+    allowLegacyEnroll &&
+    (!process.env.SWEETDESK_ENROLL_TOKEN || process.env.SWEETDESK_ENROLL_TOKEN === DEV_DEFAULTS.enrollToken)
+  ) {
+    failProduction('SWEETDESK_ENROLL_TOKEN must be non-default when legacy enrollment is enabled.')
   }
 }
 
@@ -65,6 +80,9 @@ export const config = {
   adminUser: process.env.SWEETDESK_ADMIN_USER ?? 'admin',
   adminPassword: process.env.SWEETDESK_ADMIN_PASSWORD ?? DEV_DEFAULTS.adminPassword,
   enrollToken: process.env.SWEETDESK_ENROLL_TOKEN ?? DEV_DEFAULTS.enrollToken,
+  allowLegacyEnroll,
+  trustProxy: envBool('SWEETDESK_TRUST_PROXY', false),
+  enrollmentTicketTtlSec: envPositiveNumber('SWEETDESK_ENROLL_TICKET_TTL', 30 * 60),
   tenantId: process.env.SWEETDESK_TENANT ?? 'default',
   tokenTtlSec: 60 * 60 * 12,
   sessionTtlSec: 60 * 30,

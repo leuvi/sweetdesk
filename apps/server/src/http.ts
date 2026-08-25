@@ -1,45 +1,33 @@
 import { Hono } from 'hono'
 import type { Context } from 'hono'
+import { getConnInfo } from '@hono/node-server/conninfo'
 import { cors } from 'hono/cors'
 import { logger } from 'hono/logger'
 import { DEFAULT_CHANNEL, FULL_PERMS } from '@sweetdesk/protocol'
 import { buildWindowsAgent, templatePath } from './agentbin.ts'
 import { bearerFromHeader, signRelayToken, signUserToken, tryLogin, verifyUserToken } from './auth.ts'
 import { config } from './config.ts'
+import { issueEnrollmentTicket } from './enrollment.ts'
+import { FixedWindowRateLimiter, resolveClientIp } from './rate-limit.ts'
 import { createSession, getAgent, listDevices, sendAgent, setRequireConsent } from './store.ts'
 
-const LOGIN_MAX_ATTEMPTS = 10
-const LOGIN_WINDOW_MS = 15 * 60 * 1000
-const loginAttempts = new Map<string, { count: number; resetAt: number }>()
+const loginLimiter = new FixedWindowRateLimiter(10, 15 * 60 * 1000)
 
 function clientIp(c: Context): string {
-  const xff = c.req.header('x-forwarded-for')
-  if (xff) return xff.split(',')[0].trim()
-  return c.req.header('x-real-ip') ?? 'unknown'
-}
-
-function loginRateLimited(ip: string, now: number): boolean {
-  const entry = loginAttempts.get(ip)
-  if (!entry) return false
-  if (now >= entry.resetAt) {
-    loginAttempts.delete(ip)
-    return false
+  let remoteAddress: string | undefined
+  try {
+    remoteAddress = getConnInfo(c).remote.address
+  } catch {
+    // app.request() and some test adapters do not expose a Node socket.
   }
-  return entry.count >= LOGIN_MAX_ATTEMPTS
-}
-
-function recordLoginFailure(ip: string, now: number): void {
-  const entry = loginAttempts.get(ip)
-  if (!entry || now >= entry.resetAt) {
-    loginAttempts.set(ip, { count: 1, resetAt: now + LOGIN_WINDOW_MS })
-  } else {
-    entry.count++
-  }
-  if (loginAttempts.size > 10000) {
-    for (const [k, v] of loginAttempts) {
-      if (now >= v.resetAt) loginAttempts.delete(k)
-    }
-  }
+  return resolveClientIp(
+    remoteAddress,
+    {
+      forwardedFor: c.req.header('x-forwarded-for'),
+      realIp: c.req.header('x-real-ip'),
+    },
+    config.trustProxy,
+  )
 }
 
 export const app = new Hono()
@@ -59,7 +47,7 @@ app.get('/api/health', (c) => c.json({ ok: true, name: 'sweetdesk' }))
 app.post('/api/auth/login', async (c) => {
   const ip = clientIp(c)
   const now = Date.now()
-  if (loginRateLimited(ip, now)) {
+  if (loginLimiter.isLimited(ip, now)) {
     return c.json({ error: 'rate_limited' }, 429)
   }
   let body: { username?: string; password?: string }
@@ -70,10 +58,10 @@ app.post('/api/auth/login', async (c) => {
   }
   const user = tryLogin(body.username ?? '', body.password ?? '')
   if (!user) {
-    recordLoginFailure(ip, now)
+    loginLimiter.recordFailure(ip, now)
     return c.json({ error: 'invalid_credentials' }, 401)
   }
-  loginAttempts.delete(ip)
+  loginLimiter.reset(ip)
   const token = await signUserToken(user)
   return c.json({ token, user })
 })
@@ -128,12 +116,14 @@ app.get('/api/agent/info', (c) => {
 
 app.get('/api/agent/windows', async (c) => {
   try {
-    const buf = await buildWindowsAgent()
+    const ticket = issueEnrollmentTicket(c.get('user').tenantId)
+    const buf = await buildWindowsAgent(ticket)
     return new Response(buf as unknown as BodyInit, {
       headers: {
         'content-type': 'application/octet-stream',
         'content-disposition': 'attachment; filename="sweetdesk-agent.exe"',
         'content-length': String(buf.byteLength),
+        'cache-control': 'no-store',
       },
     })
   } catch {

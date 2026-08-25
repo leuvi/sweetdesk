@@ -42,9 +42,8 @@ struct PermsIn {
     clipboard_out: Option<bool>,
 }
 
-type WsStream = tokio_tungstenite::WebSocketStream<
-    tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
->;
+type WsStream =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 type ControlWrite = Arc<Mutex<futures_util::stream::SplitSink<WsStream, Message>>>;
 
 pub async fn run(
@@ -67,6 +66,7 @@ pub async fn run(
             "kind": "agent",
             "device_id": identity.device_id,
             "device_key": key,
+            "supports_device_key": true,
             "name": identity.name,
             "os": std::env::consts::OS,
             "caps": ["desktop", "clipboard"],
@@ -76,6 +76,7 @@ pub async fn run(
             "t": "hello",
             "kind": "agent",
             "device_id": identity.device_id,
+            "supports_device_key": true,
             "name": identity.name,
             "os": std::env::consts::OS,
             "caps": ["desktop", "clipboard"],
@@ -147,13 +148,32 @@ async fn handle_control(
         "welcome" => {
             info!("agent welcome");
             if let Some(key) = msg.device_key.clone() {
-                if identity.device_key.as_deref() != Some(key.as_str()) {
+                let persisted = if identity.device_key.as_deref() == Some(key.as_str()) {
+                    true
+                } else {
                     let mut updated = identity.clone();
-                    updated.device_key = Some(key);
+                    updated.device_key = Some(key.clone());
                     if let Err(err) = crate::identity::save(&updated) {
                         warn!(%err, "failed to persist device key");
+                        false
                     } else {
                         info!("device key persisted");
+                        true
+                    }
+                };
+                if persisted {
+                    let ack = json!({
+                        "v": 1,
+                        "t": "credential.ack",
+                        "device_key": key,
+                    });
+                    if let Err(err) = write
+                        .lock()
+                        .await
+                        .send(Message::Text(ack.to_string().into()))
+                        .await
+                    {
+                        warn!(%err, "failed to confirm device credential");
                     }
                 }
             }
@@ -167,8 +187,16 @@ async fn handle_control(
             };
             let perms = SessionPerms {
                 input: msg.perms.as_ref().and_then(|p| p.input).unwrap_or(true),
-                clipboard_in: msg.perms.as_ref().and_then(|p| p.clipboard_in).unwrap_or(true),
-                clipboard_out: msg.perms.as_ref().and_then(|p| p.clipboard_out).unwrap_or(true),
+                clipboard_in: msg
+                    .perms
+                    .as_ref()
+                    .and_then(|p| p.clipboard_in)
+                    .unwrap_or(true),
+                clipboard_out: msg
+                    .perms
+                    .as_ref()
+                    .and_then(|p| p.clipboard_out)
+                    .unwrap_or(true),
             };
             let need_consent = msg.need_consent.unwrap_or(false);
             let user = msg.user.unwrap_or_else(|| "someone".into());

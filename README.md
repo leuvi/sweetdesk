@@ -97,7 +97,7 @@ Viewing the same machine you're on will "nest" (the capture grabs the browser to
 
 ## Building & installing the agent
 
-Log in, then use **Download Windows Agent** in the top-right of the device page. The downloaded `sweetdesk-agent.exe` already has the server address and enroll token baked in.
+Log in, then use **Download Windows Agent** in the top-right of the device page. The downloaded `sweetdesk-agent.exe` has the server address and a one-time enrollment ticket baked in. Run it within 30 minutes (configurable with `SWEETDESK_ENROLL_TICKET_TTL`); download a fresh copy after the ticket expires.
 
 Before that, build the agent binary once in the repo:
 
@@ -152,7 +152,7 @@ See `.env.example`. Development defaults:
 | Web | `http://127.0.0.1:5173` |
 | Server | `http://127.0.0.1:8787` |
 | Agent URL | `ws://127.0.0.1:8787` |
-| Enroll token | `dev-enroll` |
+| Development enroll token | `dev-enroll` |
 | Tenant | `default` |
 
 Pass `--fake` to the agent to stream a test pattern instead of a real desktop.
@@ -171,8 +171,8 @@ cargo build -p sweetdesk-agent --release
 # 3. start with production config (defaults are rejected)
 SWEETDESK_ENV=production \
 SWEETDESK_JWT_SECRET=<long-random-string> \
+SWEETDESK_RELAY_SECRET=<different-long-random-string> \
 SWEETDESK_ADMIN_PASSWORD=<strong-password> \
-SWEETDESK_ENROLL_TOKEN=<enroll-token> \
 SWEETDESK_PUBLIC_URL=https://your-domain \
 SWEETDESK_DATA_DIR=/var/lib/sweetdesk \
   pnpm --filter @sweetdesk/server start
@@ -187,10 +187,16 @@ The device registry (offline devices stay visible and configurable) is persisted
 With `SWEETDESK_ENV=production`, startup is refused if any of these are still the dev default (or missing):
 
 - `SWEETDESK_JWT_SECRET`
+- `SWEETDESK_RELAY_SECRET`
 - `SWEETDESK_ADMIN_PASSWORD`
-- `SWEETDESK_ENROLL_TOKEN`
 
-Optional: `SWEETDESK_PORT`, `SWEETDESK_TENANT`, `SWEETDESK_CONSENT_TIMEOUT` (seconds, default 30), `SWEETDESK_WEB_ORIGIN` (comma-separated CORS allowlist), `SWEETDESK_WEB_DIST` (default `apps/web/dist`), `SWEETDESK_AGENT_EXE`, `SWEETDESK_AGENT_URL`.
+Optional: `SWEETDESK_PORT`, `SWEETDESK_TENANT`, `SWEETDESK_CONSENT_TIMEOUT` (seconds, default 30), `SWEETDESK_ENROLL_TICKET_TTL` (seconds, default 1800), `SWEETDESK_WEB_ORIGIN` (comma-separated CORS allowlist), `SWEETDESK_WEB_DIST` (default `apps/web/dist`), `SWEETDESK_AGENT_EXE`, `SWEETDESK_AGENT_URL`.
+
+Set `SWEETDESK_TRUST_PROXY=true` only when the server is behind a trusted reverse proxy that removes or overwrites client-supplied `X-Real-IP` and `X-Forwarded-For` headers. Otherwise login rate limiting always uses the direct socket address.
+
+### Upgrading legacy agents
+
+Agents built before per-device credentials do not persist the device key. During migration only, set `SWEETDESK_ALLOW_LEGACY_ENROLL=true` and set `SWEETDESK_ENROLL_TOKEN` to the old non-default token. This permits that token to reconnect existing, unconfirmed device records only; it cannot register new devices. Replace each old agent with a freshly downloaded binary, then disable legacy enrollment and remove the old token.
 
 ## Repository layout
 
